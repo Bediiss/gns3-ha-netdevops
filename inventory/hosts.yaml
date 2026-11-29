@@ -1,0 +1,125 @@
+---
+# Per-device data (single source of truth, part 2/2).
+# Every routed link declares its peer as "<host>:<interface>"; unit tests
+# check that both ends agree, sit in the same /30 and use the same OSPF
+# timers/BFD settings.
+#
+# OSPF cost design (deterministic active/standby path):
+#   R1 + FW1 + (CSW1/CSW2 ECMP) = primary path, cost 10
+#   anything touching FW2         = backup path,  cost 100
+#   R1 originates the default with metric 10, R2 with metric 20
+
+isp:
+  role: isp
+  platform: iosv
+  mgmt_ip: 192.168.57.11
+  loopbacks:
+    - {name: Loopback0, ip: 8.8.8.8/32, desc: "INTERNET - public DNS"}
+    - {name: Loopback1, ip: 1.1.1.1/32, desc: "INTERNET - public DNS 2"}
+  interfaces:
+    - {name: GigabitEthernet0/1, desc: "eBGP to CORP R1", ip: 203.0.113.1/30, peer: "r1:GigabitEthernet0/1", bfd: true}
+    - {name: GigabitEthernet0/2, desc: "eBGP to CORP R2", ip: 203.0.113.5/30, peer: "r2:GigabitEthernet0/1", bfd: true}
+  bgp:
+    asn: 65000
+    neighbors:
+      - {ip: 203.0.113.2, remote_as: 65010, desc: CORP-R1}
+      - {ip: 203.0.113.6, remote_as: 65010, desc: CORP-R2}
+
+r1:
+  role: edge
+  platform: iosv
+  mgmt_ip: 192.168.57.12
+  router_id: 10.255.255.1
+  default_metric: 10
+  interfaces:
+    - {name: GigabitEthernet0/1, desc: "WAN - ISP", ip: 203.0.113.2/30, peer: "isp:GigabitEthernet0/1", nat: outside, bfd: true}
+    - {name: GigabitEthernet0/2, desc: "R2 interlink", ip: 10.255.0.1/30, peer: "r2:GigabitEthernet0/2", nat: inside, ospf: {cost: 50}, bfd: true}
+    - {name: GigabitEthernet0/3, desc: "FW1 outside", ip: 10.255.1.1/30, peer: "fw1:GigabitEthernet0/1", nat: inside, ospf: {cost: 10}, bfd: true}
+    - {name: GigabitEthernet0/4, desc: "FW2 outside", ip: 10.255.1.5/30, peer: "fw2:GigabitEthernet0/1", nat: inside, ospf: {cost: 100}, bfd: true}
+  bgp:
+    asn: 65010
+    neighbors:
+      - {ip: 203.0.113.1, remote_as: 65000, desc: ISP}
+
+r2:
+  role: edge
+  platform: iosv
+  mgmt_ip: 192.168.57.13
+  router_id: 10.255.255.2
+  default_metric: 20
+  interfaces:
+    - {name: GigabitEthernet0/1, desc: "WAN - ISP", ip: 203.0.113.6/30, peer: "isp:GigabitEthernet0/2", nat: outside, bfd: true}
+    - {name: GigabitEthernet0/2, desc: "R1 interlink", ip: 10.255.0.2/30, peer: "r1:GigabitEthernet0/2", nat: inside, ospf: {cost: 50}, bfd: true}
+    - {name: GigabitEthernet0/3, desc: "FW1 outside", ip: 10.255.1.9/30, peer: "fw1:GigabitEthernet0/2", nat: inside, ospf: {cost: 10}, bfd: true}
+    - {name: GigabitEthernet0/4, desc: "FW2 outside", ip: 10.255.1.13/30, peer: "fw2:GigabitEthernet0/2", nat: inside, ospf: {cost: 100}, bfd: true}
+  bgp:
+    asn: 65010
+    neighbors:
+      - {ip: 203.0.113.5, remote_as: 65000, desc: ISP}
+
+fw1:
+  role: firewall
+  platform: iosv
+  mgmt_ip: 192.168.57.14
+  router_id: 10.255.255.11
+  interfaces:
+    - {name: GigabitEthernet0/1, desc: "OUT - R1", ip: 10.255.1.2/30, peer: "r1:GigabitEthernet0/3", zone: OUTSIDE, ospf: {cost: 10}, bfd: true}
+    - {name: GigabitEthernet0/2, desc: "OUT - R2", ip: 10.255.1.10/30, peer: "r2:GigabitEthernet0/3", zone: OUTSIDE, ospf: {cost: 10}, bfd: true}
+    - {name: GigabitEthernet0/3, desc: "FW2 interlink", ip: 10.255.2.1/30, peer: "fw2:GigabitEthernet0/3", zone: INSIDE, ospf: {cost: 50}, bfd: true}
+    - {name: GigabitEthernet0/4, desc: "IN - CSW1", ip: 10.255.3.1/30, peer: "csw1:GigabitEthernet0/1", zone: INSIDE, ospf: {cost: 10, fast_hello: true}}
+    - {name: GigabitEthernet0/5, desc: "IN - CSW2", ip: 10.255.3.5/30, peer: "csw2:GigabitEthernet0/1", zone: INSIDE, ospf: {cost: 10, fast_hello: true}}
+
+fw2:
+  role: firewall
+  platform: iosv
+  mgmt_ip: 192.168.57.15
+  router_id: 10.255.255.12
+  interfaces:
+    - {name: GigabitEthernet0/1, desc: "OUT - R1", ip: 10.255.1.6/30, peer: "r1:GigabitEthernet0/4", zone: OUTSIDE, ospf: {cost: 100}, bfd: true}
+    - {name: GigabitEthernet0/2, desc: "OUT - R2", ip: 10.255.1.14/30, peer: "r2:GigabitEthernet0/4", zone: OUTSIDE, ospf: {cost: 100}, bfd: true}
+    - {name: GigabitEthernet0/3, desc: "FW1 interlink", ip: 10.255.2.2/30, peer: "fw1:GigabitEthernet0/3", zone: INSIDE, ospf: {cost: 50}, bfd: true}
+    - {name: GigabitEthernet0/4, desc: "IN - CSW1", ip: 10.255.3.9/30, peer: "csw1:GigabitEthernet0/2", zone: INSIDE, ospf: {cost: 100, fast_hello: true}}
+    - {name: GigabitEthernet0/5, desc: "IN - CSW2", ip: 10.255.3.13/30, peer: "csw2:GigabitEthernet0/2", zone: INSIDE, ospf: {cost: 100, fast_hello: true}}
+
+csw1:
+  role: core
+  platform: iosvl2
+  mgmt_ip: 192.168.57.16
+  router_id: 10.255.255.21
+  core_transit: {vlan: 900, ip: 10.255.4.1/29}
+  svi_host: 2               # SVI address = .2 in every user VLAN
+  interfaces:
+    - {name: GigabitEthernet0/1, desc: "UPLINK - FW1", ip: 10.255.3.2/30, peer: "fw1:GigabitEthernet0/4", ospf: {cost: 10, fast_hello: true}}
+    - {name: GigabitEthernet0/2, desc: "UPLINK - FW2", ip: 10.255.3.10/30, peer: "fw2:GigabitEthernet0/4", ospf: {cost: 100, fast_hello: true}}
+  port_channels:
+    - {id: 1, desc: "PEER-LINK CSW2", members: [GigabitEthernet0/3, GigabitEthernet1/0]}
+  trunks:
+    - {name: GigabitEthernet1/1, desc: "DOWNLINK - ASW1"}
+
+csw2:
+  role: core
+  platform: iosvl2
+  mgmt_ip: 192.168.57.17
+  router_id: 10.255.255.22
+  core_transit: {vlan: 900, ip: 10.255.4.2/29}
+  svi_host: 3
+  interfaces:
+    - {name: GigabitEthernet0/1, desc: "UPLINK - FW1", ip: 10.255.3.6/30, peer: "fw1:GigabitEthernet0/5", ospf: {cost: 10, fast_hello: true}}
+    - {name: GigabitEthernet0/2, desc: "UPLINK - FW2", ip: 10.255.3.14/30, peer: "fw2:GigabitEthernet0/5", ospf: {cost: 100, fast_hello: true}}
+  port_channels:
+    - {id: 1, desc: "PEER-LINK CSW1", members: [GigabitEthernet0/3, GigabitEthernet1/0]}
+  trunks:
+    - {name: GigabitEthernet1/1, desc: "DOWNLINK - ASW1"}
+
+asw1:
+  role: access
+  platform: iosvl2
+  mgmt_ip: 192.168.57.18
+  probe: {vlan: 10, ip: 10.10.10.10/24}   # SVI used as traffic source for failover tests
+  trunks:
+    - {name: GigabitEthernet0/1, desc: "UPLINK - CSW1"}
+    - {name: GigabitEthernet0/2, desc: "UPLINK - CSW2"}
+  access_ports:
+    - {name: GigabitEthernet0/3, vlan: 10, desc: "PC1 - USERS"}
+    - {name: GigabitEthernet1/0, vlan: 20, desc: "SRV1 - SERVERS"}
+    - {name: GigabitEthernet1/1, vlan: 30, desc: "GUEST1 - GUEST"}

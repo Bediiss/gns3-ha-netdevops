@@ -1,0 +1,31 @@
+{% import "_macros.j2" as m %}
+{{ m.base(name, h, net, sec) }}
+!
+{{ m.mgmt_interface(h) }}
+!
+{% for lb in h.loopbacks %}
+interface {{ lb.name }}
+ description {{ lb.desc }}
+ ip address {{ lb.ip|ip }} {{ lb.ip|mask }}
+!
+{% endfor %}
+{% for itf in h.interfaces %}
+{{ m.routed_interface(itf, net) }}
+!
+{% endfor %}
+router bgp {{ h.bgp.asn }}
+ bgp router-id {{ h.loopbacks[0].ip|ip }}
+ bgp log-neighbor-changes
+{% for p in net.internet_prefixes %}
+ network {{ p|ip }} mask {{ p|mask }}
+{% endfor %}
+{% for n in h.bgp.neighbors %}
+ neighbor {{ n.ip }} remote-as {{ n.remote_as }}
+ neighbor {{ n.ip }} description {{ n.desc }}
+ neighbor {{ n.ip }} timers 3 9
+ neighbor {{ n.ip }} fall-over bfd
+ neighbor {{ n.ip }} default-originate
+{% endfor %}
+!
+{{ m.vty() }}
+end

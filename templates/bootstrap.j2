@@ -1,0 +1,25 @@
+! ===== DAY-0 BOOTSTRAP for {{ name|upper }} =====
+! Paste this in the GNS3 console ONCE. After that, everything is pushed over SSH
+! by "python nd.py deploy".
+enable
+configure terminal
+hostname {{ name|upper }}
+no ip domain-lookup
+ip domain-name {{ net.domain }}
+username {{ sec.NET_USER }} privilege 15 secret {{ sec.NET_PASS }}
+enable secret {{ sec.NET_ENABLE }}
+interface GigabitEthernet0/0
+{% if h.platform == 'iosvl2' %}
+ no switchport
+{% endif %}
+ ip address {{ h.mgmt_ip }} 255.255.255.0
+ no shutdown
+ exit
+crypto key generate rsa general-keys modulus 2048
+ip ssh version 2
+line vty 0 4
+ login local
+ transport input ssh
+ exit
+end
+write memory

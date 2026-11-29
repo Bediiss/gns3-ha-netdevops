@@ -1,0 +1,55 @@
+{% import "_macros.j2" as m %}
+{% set user_vlans = net.vlans | map(attribute='id') | join(',') %}
+{{ m.base(name, h, net, sec) }}
+!
+vtp mode transparent
+spanning-tree mode rapid-pvst
+spanning-tree extend system-id
+spanning-tree portfast bpduguard default
+!
+{% for v in net.vlans %}
+vlan {{ v.id }}
+ name {{ v.name }}
+{% endfor %}
+vlan {{ net.native_vlan }}
+ name NATIVE-BLACKHOLE
+!
+{{ m.mgmt_interface(h, switch=true) }}
+!
+{% for t in h.trunks %}
+interface {{ t.name }}
+ description {{ t.desc }}
+ switchport trunk encapsulation dot1q
+ switchport trunk native vlan {{ net.native_vlan }}
+ switchport trunk allowed vlan {{ user_vlans }},{{ net.native_vlan }}
+ switchport mode trunk
+ switchport nonegotiate
+ no shutdown
+!
+{% endfor %}
+{% for p in h.access_ports %}
+interface {{ p.name }}
+ description {{ p.desc }}
+ switchport mode access
+ switchport access vlan {{ p.vlan }}
+ switchport nonegotiate
+ spanning-tree portfast
+ spanning-tree bpduguard enable
+ no shutdown
+!
+{% endfor %}
+! ---- Probe SVI: traffic source for automated failover tests ----
+{% set pv = (net.vlans | selectattr('id', 'equalto', h.probe.vlan) | first) %}
+interface Vlan{{ h.probe.vlan }}
+ description PROBE - failover measurements
+ ip address {{ h.probe.ip|ip }} {{ h.probe.ip|mask }}
+ no shutdown
+!
+! Host-mode "ip default-gateway" is unreliable for SVI-sourced traffic on
+! IOSvL2, so the probe SVI uses a static default route via the HSRP VIP.
+ip routing
+ip route 0.0.0.0 0.0.0.0 {{ pv.vip }} name DEFAULT-VIA-HSRP-VIP
+ip default-gateway {{ pv.vip }}
+!
+{{ m.vty() }}
+end

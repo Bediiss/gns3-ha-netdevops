@@ -1,0 +1,41 @@
+{% import "_macros.j2" as m %}
+{{ m.base(name, h, net, sec) }}
+!
+! ---- Zone-Based Firewall ----
+zone security INSIDE
+ description Corporate networks (cores, VLANs, FW interlink)
+zone security OUTSIDE
+ description Edge routers / Internet
+!
+class-map type inspect match-any CM-INSIDE-TO-OUTSIDE
+ match protocol tcp
+ match protocol udp
+ match protocol icmp
+!
+policy-map type inspect PM-INSIDE-TO-OUTSIDE
+ class type inspect CM-INSIDE-TO-OUTSIDE
+  inspect
+ class class-default
+  drop log
+!
+zone-pair security ZP-INSIDE-OUTSIDE source INSIDE destination OUTSIDE
+ service-policy type inspect PM-INSIDE-TO-OUTSIDE
+! No OUTSIDE->INSIDE zone-pair: unsolicited inbound traffic is dropped by default.
+! Traffic to the router itself (OSPF, BFD, SSH from OOB) uses the self zone (allowed).
+!
+router ospf 1
+ router-id {{ h.router_id }}
+ auto-cost reference-bandwidth 100000
+ timers throttle spf 50 200 5000
+ log-adjacency-changes detail
+!
+{{ m.mgmt_interface(h) }}
+!
+{{ m.loopback0(h) }}
+!
+{% for itf in h.interfaces %}
+{{ m.routed_interface(itf, net) }}
+!
+{% endfor %}
+{{ m.vty() }}
+end

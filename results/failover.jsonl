@@ -1,0 +1,5 @@
+{"timestamp": "2026-11-29T22:50:19", "node": "r1", "scenario": "Edge router R1 fails (primary internet exit)", "failure_at_s": 6.5, "sent": 1500, "received": 1497, "success_pct": 99, "lost": 3, "outage_s_estimate": 3}
+{"timestamp": "2026-11-29T22:55:41", "node": "fw1", "scenario": "Firewall FW1 fails (active firewall)", "failure_at_s": 6.7, "sent": 1500, "received": 1497, "success_pct": 99, "lost": 3, "outage_s_estimate": 3}
+{"timestamp": "2026-11-29T23:00:11", "node": "csw1", "scenario": "Core switch CSW1 fails (HSRP active for USERS)", "failure_at_s": 6.6, "sent": 1500, "received": 1488, "success_pct": 99, "lost": 12, "outage_s_estimate": 12}
+{"timestamp": "2026-11-29T23:04:41", "node": "r2", "scenario": "Edge router R2 fails (standby - expect ~0 loss)", "failure_at_s": 5.4, "sent": 1500, "received": 1499, "success_pct": 99, "lost": 1, "outage_s_estimate": 1}
+{"timestamp": "2026-11-29T23:09:05", "node": "fw2", "scenario": "Firewall FW2 fails (standby - expect ~0 loss)", "failure_at_s": 6.0, "sent": 1500, "received": 1500, "success_pct": 100, "lost": 0, "outage_s_estimate": 0}

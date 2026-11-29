@@ -1,0 +1,88 @@
+---
+name: NetDevOps pipeline
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      chaos:
+        description: "Run failover (chaos) tests on the lab after deploy"
+        type: boolean
+        default: false
+
+concurrency:
+  group: lab-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  # ---------------------------------------------------------------- CI ----
+  lint-and-unit:
+    name: 1. Lint + source-of-truth tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12", cache: pip}
+      - run: pip install -r requirements.txt
+      - name: YAML lint
+        run: yamllint inventory/ .github/
+      - name: Unit tests (links, IPs, redundancy rules, templates)
+        run: pytest -v tests/unit
+      - name: Render configs
+        run: python nd.py render
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rendered-configs
+          path: configs/*.cfg
+
+  batfish:
+    name: 2. Batfish validation + failure simulation
+    needs: lint-and-unit
+    runs-on: ubuntu-latest
+    services:
+      batfish:
+        image: batfish/batfish
+        ports: ["9996:9996", "9997:9997"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12", cache: pip}
+      - run: pip install -r requirements.txt
+      - name: Validate configs and simulate R1/FW1/CSW1 failures
+        run: python validation/batfish_checks.py --host localhost
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: batfish-report
+          path: results/batfish.md
+
+  # ---------------------------------------------------------------- CD ----
+  # Runs on a self-hosted runner installed on the PC that runs GNS3.
+  # Enable it with the repository variable LAB_RUNNER=true.
+  deploy-lab:
+    name: 3. Deploy to GNS3 lab (auto-rollback)
+    needs: batfish
+    if: github.ref == 'refs/heads/main' && vars.LAB_RUNNER == 'true'
+    runs-on: [self-hosted, gns3]
+    environment: lab
+    env:
+      NET_USER: ${{ secrets.NET_USER }}
+      NET_PASS: ${{ secrets.NET_PASS }}
+      NET_ENABLE: ${{ secrets.NET_ENABLE }}
+      NET_SNMP_RO: ${{ secrets.NET_SNMP_RO }}
+      NET_HSRP_KEY: ${{ secrets.NET_HSRP_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: python -m pip install -r requirements.txt
+      - name: Deploy (backup -> push -> live tests -> commit or rollback)
+        run: python nd.py deploy
+      - name: Chaos tests (kill R1, FW1, CSW1 and measure outage)
+        if: inputs.chaos
+        run: python nd.py failover --node all
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: lab-results
+          path: results/

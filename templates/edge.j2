@@ -1,0 +1,42 @@
+{% import "_macros.j2" as m %}
+{{ m.base(name, h, net, sec) }}
+!
+router ospf 1
+ router-id {{ h.router_id }}
+ auto-cost reference-bandwidth 100000
+ timers throttle spf 50 200 5000
+ log-adjacency-changes detail
+ ! Conditional default: only originated while the BGP default from the ISP is in the RIB
+ default-information originate metric {{ h.default_metric }} metric-type 2
+!
+{{ m.mgmt_interface(h) }}
+!
+{{ m.loopback0(h) }}
+!
+{% for itf in h.interfaces %}
+{{ m.routed_interface(itf, net) }}
+!
+{% endfor %}
+! ---- NAT/PAT to the ISP ----
+ip access-list standard ACL-NAT-INSIDE
+ permit 10.10.0.0 0.0.255.255
+ip nat inside source list ACL-NAT-INSIDE interface {{ (h.interfaces | selectattr('nat', 'equalto', 'outside') | first).name }} overload
+!
+! ---- BGP: accept only a default route, announce nothing (no transit) ----
+ip prefix-list PL-ISP-IN seq 10 permit 0.0.0.0/0
+ip prefix-list PL-ISP-OUT seq 10 deny 0.0.0.0/0 le 32
+!
+router bgp {{ h.bgp.asn }}
+ bgp router-id {{ h.router_id }}
+ bgp log-neighbor-changes
+{% for n in h.bgp.neighbors %}
+ neighbor {{ n.ip }} remote-as {{ n.remote_as }}
+ neighbor {{ n.ip }} description {{ n.desc }}
+ neighbor {{ n.ip }} timers 3 9
+ neighbor {{ n.ip }} fall-over bfd
+ neighbor {{ n.ip }} prefix-list PL-ISP-IN in
+ neighbor {{ n.ip }} prefix-list PL-ISP-OUT out
+{% endfor %}
+!
+{{ m.vty() }}
+end

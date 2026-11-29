@@ -1,0 +1,146 @@
+{% import "_macros.j2" as m %}
+{% set hs = net.hsrp %}
+{% set all_vlans = net.vlans | map(attribute='id') | list + [h.core_transit.vlan, net.native_vlan] %}
+{% set trunk_vlans = all_vlans | join(',') %}
+{{ m.base(name, h, net, sec) }}
+!
+ip routing
+vtp mode transparent
+spanning-tree mode rapid-pvst
+spanning-tree extend system-id
+!
+! ---- VLANs ----
+{% for v in net.vlans %}
+vlan {{ v.id }}
+ name {{ v.name }}
+{% endfor %}
+vlan {{ h.core_transit.vlan }}
+ name CORE-TRANSIT
+vlan {{ net.native_vlan }}
+ name NATIVE-BLACKHOLE
+!
+! ---- STP root aligned with the HSRP active gateway (per-VLAN load sharing) ----
+{% for v in net.vlans %}
+spanning-tree vlan {{ v.id }} priority {{ 4096 if v.primary == name else 8192 }}
+{% endfor %}
+spanning-tree vlan {{ h.core_transit.vlan }},{{ net.native_vlan }} priority {{ 4096 if name == 'csw1' else 8192 }}
+!
+! ---- Track: lose the default route -> lower HSRP priority ----
+track 1 ip route 0.0.0.0 0.0.0.0 reachability
+ delay down 1 up 10
+!
+router ospf 1
+ router-id {{ h.router_id }}
+ auto-cost reference-bandwidth 100000
+ timers throttle spf 50 200 5000
+ log-adjacency-changes detail
+!
+{{ m.mgmt_interface(h, switch=true) }}
+!
+{{ m.loopback0(h) }}
+!
+{% for itf in h.interfaces %}
+{{ m.routed_interface(itf, net, switch=true) }}
+!
+{% endfor %}
+! ---- Peer link (LACP) ----
+{% for pc in h.port_channels %}
+interface Port-channel{{ pc.id }}
+ description {{ pc.desc }}
+ switchport trunk encapsulation dot1q
+ switchport trunk native vlan {{ net.native_vlan }}
+ switchport trunk allowed vlan {{ trunk_vlans }}
+ switchport mode trunk
+ switchport nonegotiate
+!
+{% for mem in pc.members %}
+interface {{ mem }}
+ description {{ pc.desc }} member
+ switchport trunk encapsulation dot1q
+ switchport trunk native vlan {{ net.native_vlan }}
+ switchport trunk allowed vlan {{ trunk_vlans }}
+ switchport mode trunk
+ switchport nonegotiate
+ channel-group {{ pc.id }} mode active
+ no shutdown
+!
+{% endfor %}
+{% endfor %}
+! ---- Downlinks to access ----
+{% for t in h.trunks %}
+interface {{ t.name }}
+ description {{ t.desc }}
+ switchport trunk encapsulation dot1q
+ switchport trunk native vlan {{ net.native_vlan }}
+ switchport trunk allowed vlan {{ net.vlans | map(attribute='id') | join(',') }},{{ net.native_vlan }}
+ switchport mode trunk
+ switchport nonegotiate
+ spanning-tree guard root
+ no shutdown
+!
+{% endfor %}
+! ---- Core transit SVI (OSPF between the two cores) ----
+interface Vlan{{ h.core_transit.vlan }}
+ description CORE-TRANSIT
+ ip address {{ h.core_transit.ip|ip }} {{ h.core_transit.ip|mask }}
+ ip ospf 1 area 0
+ ip ospf cost 10
+ ip ospf hello-interval {{ net.timers.ospf_hello }}
+ ip ospf dead-interval {{ net.timers.ospf_dead }}
+ no shutdown
+!
+{% for v in net.vlans if v.isolated is defined and v.isolated %}
+! ---- Guest isolation ----
+ip access-list extended ACL-VLAN{{ v.id }}-IN
+ permit udp any any eq bootps
+ permit icmp {{ v.subnet|network }} {{ v.subnet|wildcard }} host {{ v.vip }}
+ deny   ip any 10.0.0.0 0.255.255.255 log
+ deny   ip any 172.16.0.0 0.15.255.255
+ deny   ip any 192.168.0.0 0.0.255.255
+ permit ip any any
+!
+{% endfor %}
+! ---- User SVIs with HSRPv2 first-hop redundancy ----
+{% for v in net.vlans %}
+{% set active = (v.primary == name) %}
+interface Vlan{{ v.id }}
+ description {{ v.name }} - {{ 'HSRP ACTIVE' if active else 'HSRP STANDBY' }}
+ ip address {{ svi_ip(v, h.svi_host)|ip }} {{ v.subnet|mask }}
+{% if v.isolated is defined and v.isolated %}
+ ip access-group ACL-VLAN{{ v.id }}-IN in
+{% endif %}
+ ip ospf 1 area 0
+ standby version 2
+ standby {{ v.id }} ip {{ v.vip }}
+{% if hs.hello_ms >= 1000 %}
+ standby {{ v.id }} timers {{ hs.hello_ms // 1000 }} {{ (hs.hold_ms + 999) // 1000 }}
+{% else %}
+ standby {{ v.id }} timers msec {{ hs.hello_ms }} msec {{ hs.hold_ms }}
+{% endif %}
+ standby {{ v.id }} priority {{ hs.priority_active if active else hs.priority_standby }}
+ standby {{ v.id }} preempt delay minimum {{ hs.preempt_delay }}
+ standby {{ v.id }} authentication md5 key-string {{ sec.NET_HSRP_KEY }}
+ standby {{ v.id }} track 1 decrement {{ hs.track_decrement }}
+ no shutdown
+!
+{% endfor %}
+! ---- User VLANs are passive in OSPF (configured once the SVIs exist) ----
+router ospf 1
+{% for v in net.vlans %}
+ passive-interface Vlan{{ v.id }}
+{% endfor %}
+!
+! ---- Split-scope DHCP (both cores serve, no overlap) ----
+{% set rng = net.dhcp_split[name] %}
+{% for v in net.vlans if v.dhcp %}
+ip dhcp excluded-address {{ v.subnet|nth_host(1) }} {{ v.subnet|nth_host(rng[0] - 1) }}
+ip dhcp excluded-address {{ v.subnet|nth_host(rng[1] + 1) }} {{ v.subnet|nth_host(254) }}
+ip dhcp pool VLAN{{ v.id }}-{{ v.name }}
+ network {{ v.subnet|network }} {{ v.subnet|mask }}
+ default-router {{ v.vip }}
+ dns-server 8.8.8.8 1.1.1.1
+ domain-name {{ net.domain }}
+!
+{% endfor %}
+{{ m.vty() }}
+end

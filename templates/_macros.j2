@@ -1,0 +1,92 @@
+{# ---------------------------------------------------------------------- #}
+{# Shared building blocks for every device                                 #}
+{# ---------------------------------------------------------------------- #}
+
+{% macro base(name, h, net, sec) %}
+! ===== {{ name|upper }} | role={{ h.role }} | generated from inventory - DO NOT EDIT BY HAND =====
+hostname {{ name|upper }}
+service timestamps debug datetime msec localtime
+service timestamps log datetime msec localtime
+service password-encryption
+no ip domain-lookup
+ip domain-name {{ net.domain }}
+enable secret {{ sec.NET_ENABLE }}
+username {{ sec.NET_USER }} privilege 15 secret {{ sec.NET_PASS }}
+ip ssh version 2
+ip ssh time-out 60
+ip ssh authentication-retries 3
+!
+ip access-list standard ACL-MGMT
+ permit {{ net.mgmt.subnet|network }} {{ net.mgmt.subnet|wildcard }}
+ deny   any log
+!
+logging buffered 64000 informational
+logging trap informational
+logging source-interface GigabitEthernet0/0
+logging host {{ net.mgmt.syslog_server }}
+ntp server {{ net.mgmt.ntp_server }}
+snmp-server community {{ sec.NET_SNMP_RO }} RO ACL-MGMT
+snmp-server location GNS3-LAB-{{ name|upper }}
+lldp run
+banner motd #Authorized access only - {{ name|upper }} - all activity is logged#
+{% endmacro %}
+
+{% macro mgmt_interface(h, switch=false) %}
+interface GigabitEthernet0/0
+ description OOB-MGMT
+{% if switch %}
+ no switchport
+{% endif %}
+ ip address {{ h.mgmt_ip }} 255.255.255.0
+ no shutdown
+{% endmacro %}
+
+{% macro vty() %}
+line con 0
+ logging synchronous
+ exec-timeout 30 0
+line vty 0 15
+ access-class ACL-MGMT in
+ login local
+ transport input ssh
+ exec-timeout 15 0
+{% endmacro %}
+
+{% macro loopback0(h) %}
+interface Loopback0
+ description ROUTER-ID
+ ip address {{ h.router_id }} 255.255.255.255
+ ip ospf 1 area 0
+{% endmacro %}
+
+{# Routed point-to-point interface with optional OSPF/BFD/NAT/zone #}
+{% macro routed_interface(itf, net, switch=false) %}
+interface {{ itf.name }}
+ description {{ itf.desc }}
+{% if switch %}
+ no switchport
+{% endif %}
+ ip address {{ itf.ip|ip }} {{ itf.ip|mask }}
+{% if itf.nat is defined %}
+ ip nat {{ itf.nat }}
+{% endif %}
+{% if itf.zone is defined %}
+ zone-member security {{ itf.zone }}
+{% endif %}
+{% if itf.bfd is defined and itf.bfd %}
+ bfd interval {{ net.timers.bfd_ms }} min_rx {{ net.timers.bfd_ms }} multiplier {{ net.timers.bfd_multiplier }}
+{% endif %}
+{% if itf.ospf is defined %}
+ ip ospf network point-to-point
+ ip ospf 1 area 0
+ ip ospf cost {{ itf.ospf.cost }}
+{% if itf.bfd is defined and itf.bfd %}
+ ip ospf bfd
+{% endif %}
+{% if itf.ospf.fast_hello is defined and itf.ospf.fast_hello %}
+ ip ospf hello-interval {{ net.timers.ospf_hello }}
+ ip ospf dead-interval {{ net.timers.ospf_dead }}
+{% endif %}
+{% endif %}
+ no shutdown
+{% endmacro %}
